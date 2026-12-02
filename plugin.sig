@@ -3,7 +3,7 @@
   "algorithm": "ed25519",
   "id": "staubsauger",
   "publicKey": "7dbf58b8ca01d7cb7be917dad7ee822f13cb72e219f6604415b6f7ab95a743f7",
-  "digest": "55fac5f0feabdd53a1ea64a3834559f08afebc5cf76f002213de227a7ab17892",
-  "signature": "a648d29d2d4f049178aaf715c52189920395946afd846e45a0425c6f2c855eee1f06736fbd58d476ffd9a7d65401bc3a9abe12c4d6c78d35f4dfcb79068b2a0f",
-  "signedAt": 1796231853
+  "digest": "1c76adab826b9ee0c0240f5cc998124d48ebfe6e80b34748d7188eca650698fc",
+  "signature": "f6cf200f6927252f070053ca09c81509ff2fc9b67b5263d1bb2e4412ac6d47b63766e96f21021fbcd9cf2e6c4c5aecb0904623ee222fa8738b1adda63c9b8c0a",
+  "signedAt": 1796233496
 }
