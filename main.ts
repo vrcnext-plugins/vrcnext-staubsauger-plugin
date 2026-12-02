@@ -12,7 +12,7 @@
 
 import { definePlugin, timeAgo, type PluginContext, type PluginId } from '@vrcnext/plugin-api';
 
-import { withLocalNetwork } from './src/local-network.js';
+import { hostRequest } from './src/local-network.js';
 import { batchRequest, eventsEndpoint, postBatch } from './src/send.js';
 import { CONNECTION_KEYS, settings } from './src/settings.js';
 import { Scheduler } from './src/scheduler.js';
@@ -102,12 +102,7 @@ class Staubsauger {
 
   /** `plugin.json` lists `network:local` in `optionalPermissions` for hosts that still use it. */
   #localNetworkRequest(): (url: string, init: RequestInit) => Promise<Response> {
-    return withLocalNetwork({
-      request: this.#request,
-      ask: (permission) => this.#ctx.permissions.request(permission),
-      optional: true,
-      warn: (message, error) => { this.#ctx.logger.warn(message, error); },
-    });
+    return hostRequest(this.#ctx);
   }
 
   #run(): Promise<void> {

@@ -40,6 +40,27 @@ function isLocalNetworkRefusal(error: unknown): boolean {
     && (error as { permission?: unknown }).permission === LOCAL_NETWORK_PERMISSION;
 }
 
+/** The parts of the plugin context {@link hostRequest} uses. */
+export interface HostRequestContext {
+  readonly http: { fetch(url: string, init?: RequestInit): Promise<Response> };
+  readonly permissions: { request(permission: Permission): Promise<boolean> };
+  readonly logger: { warn(message: string, ...rest: unknown[]): void };
+}
+
+/**
+ * The request every batch goes through: the host's own `ctx.http.fetch`, wrapped for old hosts.
+ * It always wraps the host's fetch, never a previous wrapper: 0.1.2 wrapped itself, so the inner
+ * call was undefined ("request is not a function") and nothing was ever sent.
+ */
+export function hostRequest(ctx: HostRequestContext): Request {
+  return withLocalNetwork({
+    request: (url, init) => ctx.http.fetch(url, init),
+    ask: (permission) => ctx.permissions.request(permission),
+    optional: true,
+    warn: (message, error) => { ctx.logger.warn(message, error); },
+  });
+}
+
 /**
  * Wraps `request` so an old host's `network:local` refusal leads to one permission prompt per
  * wrapper; make a new wrapper when the user asks to sync again.

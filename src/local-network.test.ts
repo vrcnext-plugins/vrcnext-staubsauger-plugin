@@ -1,7 +1,7 @@
 import { PermissionError, type Permission } from '@vrcnext/plugin-api';
 import { describe, expect, it } from 'vitest';
 
-import { LOCAL_NETWORK_PERMISSION, LOCAL_NETWORK_REFUSED, withLocalNetwork } from './local-network.js';
+import { hostRequest, LOCAL_NETWORK_PERMISSION, LOCAL_NETWORK_REFUSED, withLocalNetwork } from './local-network.js';
 import { postBatch } from './send.js';
 import { StatusBoard } from './status.js';
 
@@ -72,5 +72,20 @@ describe('StatusBoard.whileSyncing', () => {
     const b = board();
     await expect(b.whileSyncing(() => Promise.reject(new DOMException('Stopped', 'AbortError')))).rejects.toThrow();
     expect(b.syncing).toBe(false);
+  });
+});
+
+describe('hostRequest', () => {
+  it('sends through the host\'s own ctx.http.fetch (0.1.2 wrapped itself and never sent anything)', async () => {
+    const urls: string[] = [];
+    const request = hostRequest({
+      http: { fetch: (url: string) => { urls.push(url); return Promise.resolve(ok()); } },
+      permissions: { request: () => Promise.resolve(false) },
+      logger: { warn: () => undefined },
+    });
+    const outcome = await postBatch({ request, sleep: () => Promise.resolve() }, 'https://people.tail230321.ts.net/api/v1/events', { method: 'POST' });
+    expect(urls).toEqual(['https://people.tail230321.ts.net/api/v1/events']);
+    expect(outcome.kind).not.toBe('retry');
+    expect(outcome.kind).not.toBe('failed');
   });
 });

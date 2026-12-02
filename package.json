@@ -1,6 +1,6 @@
 {
   "name": "vrcnext-staubsauger-plugin",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "VRCNext plugin: sends what VRCNext records about the people you meet to a self-hosted seenbook server.",
   "license": "Unlicense",
