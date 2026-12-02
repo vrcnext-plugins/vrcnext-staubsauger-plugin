@@ -1,0 +1,29 @@
+{
+  "id": "staubsauger",
+  "name": "Staubsauger",
+  "version": "0.1.0",
+  "apiVersion": "^0.9.0",
+  "description": "Sends what VRCNext records about the people you meet (friend log, instance players, notifications, profiles) to your own seenbook server, as it happens.",
+  "author": "vrcnext-plugins",
+  "homepage": "https://github.com/vrcnext-plugins/vrcnext-staubsauger-plugin",
+  "tags": [
+    "activity",
+    "friends",
+    "utility"
+  ],
+  "permissions": [
+    "sql",
+    "vrchat",
+    "gamelog",
+    "host:events",
+    "network"
+  ],
+  "optionalPermissions": [
+    "network:local"
+  ],
+  "actions": [],
+  "events": [
+    "friendTimelineEvent"
+  ],
+  "hosts": []
+}
