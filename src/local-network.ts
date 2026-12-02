@@ -1,38 +1,67 @@
 /**
- * Servers the bridge treats as non-public: a Tailscale name, a LAN name or address, loopback.
+ * The local-network permission of older VRCNext plugin hosts (0.9.x).
  *
- * The bridge refuses those unless the plugin holds the local-network permission, which the plugin
- * system is adding as an optional category. Its name lives here alone, so adopting the final
- * name is a one-line change.
+ * Those hosts refuse a Tailscale, LAN or loopback server unless the plugin holds the optional
+ * `network:local` category. Newer hosts ask about a local host in its own `network` prompt and
+ * load `network:local` as a no-op, so asking for it up front would only ever be answered "no".
+ * Instead every request is just sent; only when the host refuses it for `network:local` is the
+ * permission requested, once, and the request retried once.
  */
 
 import type { Permission } from '@vrcnext/plugin-api';
 
-/** Typed as a `Permission` ahead of the api package knowing the name. */
+/** Typed as a `Permission`: newer api packages no longer list the name. */
 export const LOCAL_NETWORK_PERMISSION = 'network:local' as string as Permission;
 
-const PRIVATE_SUFFIXES = ['.ts.net', '.local', '.lan', '.home', '.internal', '.localhost', '.home.arpa'];
+export const LOCAL_NETWORK_REFUSED =
+  'VRCNext refused the local-network permission. It only asks again after VRCNext restarts, or grant it under Plugins → Staubsauger → Permissions.';
 
-function isPrivateIpv4(host: string): boolean {
-  const parts = host.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  const [a = 0, b = 0] = parts;
-  return a === 10 || a === 127 || a === 0
-    || (a === 192 && b === 168)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 169 && b === 254)
-    || (a === 100 && b >= 64 && b <= 127);
+export type Request = (url: string, init: RequestInit) => Promise<Response>;
+
+export interface LocalNetworkDeps {
+  readonly request: Request;
+  /** `ctx.permissions.request`; may reject. */
+  readonly ask: (permission: Permission) => Promise<boolean>;
+  /** Whether `network:local` is in the manifest's `optionalPermissions`. */
+  readonly optional: boolean;
+  readonly warn?: (message: string, error: unknown) => void;
 }
 
-/** Whether the server URL's host is not obviously on the public internet. */
-export function needsLocalNetwork(serverUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(serverUrl.trim()).hostname.toLowerCase();
-  } catch {
-    return false;
+/** A refusal `postBatch` reports as a failure without retrying (it matches on the name). */
+class LocalNetworkRefused extends Error {
+  constructor() {
+    super(LOCAL_NETWORK_REFUSED);
+    this.name = 'PermissionError';
   }
-  if (host.startsWith('[')) return true; // an IPv6 literal: loopback, ULA or link-local in practice
-  if (host === 'localhost' || !host.includes('.')) return true;
-  return isPrivateIpv4(host) || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+function isLocalNetworkRefusal(error: unknown): boolean {
+  return error instanceof Error && error.name === 'PermissionError'
+    && (error as { permission?: unknown }).permission === LOCAL_NETWORK_PERMISSION;
+}
+
+/**
+ * Wraps `request` so an old host's `network:local` refusal leads to one permission prompt per
+ * wrapper; make a new wrapper when the user asks to sync again.
+ */
+export function withLocalNetwork(deps: LocalNetworkDeps): Request {
+  let state: 'unasked' | 'granted' | 'refused' = 'unasked';
+  return async (url, init) => {
+    try {
+      return await deps.request(url, init);
+    } catch (error) {
+      if (!isLocalNetworkRefusal(error) || !deps.optional) throw error;
+      if (state === 'refused') throw new LocalNetworkRefused();
+      if (state === 'granted') throw error;
+    }
+    let granted = false;
+    try {
+      granted = await deps.ask(LOCAL_NETWORK_PERMISSION);
+    } catch (error) {
+      deps.warn?.('Could not ask for the local-network permission.', error);
+    }
+    state = granted ? 'granted' : 'refused';
+    if (!granted) throw new LocalNetworkRefused();
+    return deps.request(url, init);
+  };
 }

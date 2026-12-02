@@ -1,21 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { needsLocalNetwork } from './local-network.js';
 import { Scheduler } from './scheduler.js';
 import { parseMarks, parseStatus } from './state.js';
 import { initialMarks } from './sync.js';
-
-describe('needsLocalNetwork', () => {
-  it('knows Tailscale, LAN and loopback servers', () => {
-    for (const url of ['https://box.tail1234.ts.net', 'http://nas.local:8787', 'http://192.168.2.11:8787', 'http://100.100.63.33', 'http://localhost:3000', 'http://nas:8787', 'http://[::1]:80']) {
-      expect(needsLocalNetwork(url), url).toBe(true);
-    }
-  });
-
-  it('leaves public servers alone', () => {
-    for (const url of ['https://seenbook.example.com', 'https://8.8.8.8', 'not a url']) expect(needsLocalNetwork(url), url).toBe(false);
-  });
-});
 
 describe('stored state', () => {
   it('round-trips marks and refuses a damaged value', () => {

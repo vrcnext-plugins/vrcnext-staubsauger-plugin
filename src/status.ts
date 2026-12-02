@@ -42,6 +42,16 @@ export class StatusBoard {
     this.onChange();
   }
 
+  /** Runs `work` with the syncing flag set, clearing it on every exit: return, throw or abort. */
+  async whileSyncing(work: () => Promise<void>): Promise<void> {
+    this.setSyncing(true);
+    try {
+      await work();
+    } finally {
+      this.setSyncing(false);
+    }
+  }
+
   setNote(note: string): void {
     this.#note = note;
     this.onChange();

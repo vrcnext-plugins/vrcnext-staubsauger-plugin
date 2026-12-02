@@ -12,7 +12,7 @@
 
 import { definePlugin, timeAgo, type PluginContext, type PluginId } from '@vrcnext/plugin-api';
 
-import { LOCAL_NETWORK_PERMISSION, needsLocalNetwork } from './src/local-network.js';
+import { withLocalNetwork } from './src/local-network.js';
 import { batchRequest, eventsEndpoint, postBatch } from './src/send.js';
 import { CONNECTION_KEYS, settings } from './src/settings.js';
 import { Scheduler } from './src/scheduler.js';
@@ -35,13 +35,15 @@ class Staubsauger {
   readonly #scheduler: Scheduler;
   /** Set when the server refused the token; cleared when the connection settings change. */
   #refused = false;
-  #askedLocalNetwork = false;
+  /** One old-host local-network prompt per session; replaced by "Sync now". */
+  #request: (url: string, init: RequestInit) => Promise<Response>;
   /** Joins and leaves sent lately, shared by every sync; see {@link Sync}. */
   readonly #recentPresence = new Map<string, number>();
   readonly #status: StatusBoard;
 
   constructor(ctx: Ctx) {
     this.#ctx = ctx;
+    this.#request = this.#localNetworkRequest();
     this.#status = new StatusBoard({
       get: () => ctx.settings.get('status'),
       set: (text) => ctx.settings.set('status', text),
@@ -98,26 +100,18 @@ class Staubsauger {
     return { accountId: me.id, ...(me.displayName ? { accountName: me.displayName } : {}) };
   }
 
-  /** Asks once per session for the local-network permission a Tailscale or LAN server needs. */
-  async #localNetworkAllowed(serverUrl: string): Promise<boolean> {
-    if (!needsLocalNetwork(serverUrl) || this.#ctx.permissions.has(LOCAL_NETWORK_PERMISSION)) return true;
-    if (this.#askedLocalNetwork) return false;
-    this.#askedLocalNetwork = true;
-    try {
-      return await this.#ctx.permissions.request(LOCAL_NETWORK_PERMISSION);
-    } catch (error) {
-      this.#ctx.logger.warn('Could not ask for the local-network permission.', error);
-      return false;
-    }
+  /** `plugin.json` lists `network:local` in `optionalPermissions` for hosts that still use it. */
+  #localNetworkRequest(): (url: string, init: RequestInit) => Promise<Response> {
+    return withLocalNetwork({
+      request: this.#request,
+      ask: (permission) => this.#ctx.permissions.request(permission),
+      optional: true,
+      warn: (message, error) => { this.#ctx.logger.warn(message, error); },
+    });
   }
 
-  async #run(): Promise<void> {
-    this.#status.setSyncing(true);
-    try {
-      await this.#sync();
-    } finally {
-      if (!this.#ctx.signal.aborted) this.#status.setSyncing(false);
-    }
+  #run(): Promise<void> {
+    return this.#status.whileSyncing(() => this.#sync());
   }
 
   async #sync(): Promise<void> {
@@ -138,10 +132,6 @@ class Staubsauger {
 
   async #syncWith(serverUrl: string, token: string): Promise<void> {
     const endpoint = eventsEndpoint(serverUrl);
-    if (!(await this.#localNetworkAllowed(serverUrl))) {
-      await this.#record(0, 'The server is on a local network or Tailscale, and the local-network permission was not granted. Press "Sync now" to be asked again.');
-      return;
-    }
     const observer = await this.#observer();
     if (observer === undefined) {
       this.#setNote('Waiting for VRCNext to be signed in to VRChat.');
@@ -156,7 +146,7 @@ class Staubsauger {
       rows: (sql, params) => this.#ctx.sql.rows('vrcnext', sql, params),
       // reuse: sending to the user's own server is the whole purpose of this plugin
       send: (body) => postBatch({
-        request: (url, init) => this.#ctx.http.fetch(url, init),
+        request: this.#request,
         sleep: (ms) => this.#sleep(ms),
         signal: this.#ctx.signal,
         onRetry: (error, attempt) => { log.warn(`Attempt ${String(attempt)} failed (${error}); retrying.`); },
@@ -220,7 +210,7 @@ class Staubsauger {
 
   #syncNow(): void {
     this.#refused = false;
-    this.#askedLocalNetwork = false;
+    this.#request = this.#localNetworkRequest();
     // feedback straight away; the run itself starts after the scheduler's short wait
     if (!this.#status.syncing) this.#status.setSyncing(true);
     this.#scheduler.trigger();
