@@ -1,7 +1,7 @@
 {
   "id": "staubsauger",
   "name": "Staubsauger",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "apiVersion": "^0.9.1",
   "description": "Sends what VRCNext records about the people you meet (friend log, instance players, notifications, profiles) to your own seenbook server, as it happens.",
   "author": "vrcnext-plugins",

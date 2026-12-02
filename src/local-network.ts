@@ -8,7 +8,7 @@
  * permission requested, once, and the request retried once.
  */
 
-import type { Permission } from '@vrcnext/plugin-api';
+import type { Permission, PluginContext } from '@vrcnext/plugin-api';
 
 /** Typed as a `Permission`: newer api packages no longer list the name. */
 export const LOCAL_NETWORK_PERMISSION = 'network:local' as string as Permission;
@@ -42,14 +42,14 @@ function isLocalNetworkRefusal(error: unknown): boolean {
 
 /** The parts of the plugin context {@link hostRequest} uses. */
 export interface HostRequestContext {
-  readonly http: { fetch(url: string, init?: RequestInit): Promise<Response> };
+  readonly http: PluginContext['http'];
   readonly permissions: { request(permission: Permission): Promise<boolean> };
   readonly logger: { warn(message: string, ...rest: unknown[]): void };
 }
 
 /**
  * The request every batch goes through: the host's own `ctx.http.fetch`, wrapped for old hosts.
- * It always wraps the host's fetch, never a previous wrapper: 0.1.2 wrapped itself, so the inner
+ * It always wraps the host's `ctx.http` request, never a previous wrapper: 0.1.2 wrapped itself, so the inner
  * call was undefined ("request is not a function") and nothing was ever sent.
  */
 export function hostRequest(ctx: HostRequestContext): Request {
