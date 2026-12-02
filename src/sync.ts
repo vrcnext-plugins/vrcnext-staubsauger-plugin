@@ -68,6 +68,8 @@ export interface SyncReport {
   rejected: number;
   /** Why the sync stopped early; `auth` means the token was refused. */
   error?: { readonly kind: 'auth' | 'failed' | 'retry'; readonly message: string };
+  /** The plugin was deactivated mid-sync; neither a success nor an error. */
+  stopped?: boolean;
 }
 
 type Mapper = (emit: Emitter, row: SqlRow, self: string) => readonly SeenbookEvent[];
@@ -170,6 +172,10 @@ export class Sync {
     for (const event of cut.oversized) this.#deps.warn(`Skipped ${event.id}: too large for one request.`);
     for (const batch of cut.batches) {
       const outcome = await this.#deps.send(batch.body);
+      if (outcome.kind === 'stopped') {
+        this.report.stopped = true;
+        return false;
+      }
       if (outcome.kind !== 'ok') {
         this.report.error = { kind: outcome.kind, message: outcome.error };
         return false;

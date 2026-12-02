@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SeenbookEvent } from './seenbook.js';
-import { batches, batchRequest, eventsEndpoint, postBatch, readOutcome, TOKEN_HEADER } from './send.js';
+import { batches, batchRequest, eventsEndpoint, MAX_BATCH_BYTES, MAX_SENT_EVENTS, postBatch, readOutcome, TOKEN_HEADER } from './send.js';
 
 const observer = { accountId: 'usr_me' };
 const event = (i: number, bio = ''): SeenbookEvent => ({ id: `e${String(i)}`, type: 'account_seen', at: i, account: { id: 'usr_a', ...(bio ? { bio } : {}) } });
@@ -100,5 +100,55 @@ describe('outcomes', () => {
     const denied = Object.assign(new Error('denied'), { name: 'PermissionError' });
     const outcome = await postBatch({ request: () => Promise.reject(denied), sleep: () => Promise.resolve() }, 'u', {});
     expect(outcome).toEqual({ kind: 'failed', error: 'denied' });
+  });
+
+  it('retries a timed-out request like a 5xx', async () => {
+    const answers: (() => Response)[] = [
+      () => { throw new Error('outbound/fetch timed out'); },
+      () => json(200, ok),
+    ];
+    const retries: string[] = [];
+    const outcome = await postBatch({
+      request: () => { const next = answers.shift(); return next ? Promise.resolve().then(next) : Promise.reject(new Error('extra call')); },
+      sleep: () => Promise.resolve(),
+      onRetry: (error) => { retries.push(error); },
+    }, 'u', {});
+    expect(outcome.kind).toBe('ok');
+    expect(retries).toEqual(['Could not reach the server: outbound/fetch timed out']);
+  });
+
+  it('stops at once when the plugin is deactivated, without counting an attempt', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const retries: number[] = [];
+    const outcome = await postBatch({
+      request: () => { calls++; controller.abort(new Error('Plugin deactivated.')); return Promise.reject(new Error('Plugin deactivated.')); },
+      sleep: () => Promise.resolve(),
+      onRetry: (_error, attempt) => { retries.push(attempt); },
+      signal: controller.signal,
+    }, 'u', {});
+    expect(outcome).toEqual({ kind: 'stopped' });
+    expect(calls).toBe(1);
+    expect(retries).toEqual([]);
+  });
+
+  it('stops when deactivated during the backoff, and never starts once aborted', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const outcome = await postBatch({
+      request: () => { calls++; return Promise.resolve(json(503, {})); },
+      sleep: () => { controller.abort(); return Promise.reject(new DOMException('Stopped', 'AbortError')); },
+      signal: controller.signal,
+    }, 'u', {});
+    expect(outcome).toEqual({ kind: 'stopped' });
+    expect(calls).toBe(1);
+    expect((await postBatch({ request: () => { calls++; return Promise.resolve(json(200, ok)); }, sleep: () => Promise.resolve(), signal: controller.signal }, 'u', {})).kind).toBe('stopped');
+    expect(calls).toBe(1);
+  });
+
+  it('keeps default batches small enough for the bridge timeout', () => {
+    expect(MAX_BATCH_BYTES).toBeLessThanOrEqual(256 * 1024);
+    const { batches: out } = batches(observer, Array.from({ length: 2500 }, (_, i) => event(i)));
+    expect(out.map((b) => b.count)).toEqual([MAX_SENT_EVENTS, MAX_SENT_EVENTS, 500]);
   });
 });

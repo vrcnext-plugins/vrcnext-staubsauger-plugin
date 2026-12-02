@@ -17,7 +17,8 @@ import { batchRequest, eventsEndpoint, postBatch } from './src/send.js';
 import { CONNECTION_KEYS, settings } from './src/settings.js';
 import { Scheduler } from './src/scheduler.js';
 import type { ObserverInput } from './src/seenbook.js';
-import { parseMarks, parseStatus, type Status } from './src/state.js';
+import { parseMarks } from './src/state.js';
+import { StatusBoard } from './src/status.js';
 import { initialMarks, Sync, type SourceName } from './src/sync.js';
 
 type Ctx = PluginContext<typeof settings>;
@@ -37,12 +38,15 @@ class Staubsauger {
   #askedLocalNetwork = false;
   /** Joins and leaves sent lately, shared by every sync; see {@link Sync}. */
   readonly #recentPresence = new Map<string, number>();
-  #note = '';
-  #refresh: () => void = () => undefined;
+  readonly #status: StatusBoard;
 
   constructor(ctx: Ctx) {
     this.#ctx = ctx;
-    this.#scheduler = new Scheduler(() => this.#sync(), {
+    this.#status = new StatusBoard({
+      get: () => ctx.settings.get('status'),
+      set: (text) => ctx.settings.set('status', text),
+    });
+    this.#scheduler = new Scheduler(() => this.#run(), {
       set: (callback, ms) => setTimeout(callback, ms),
       clear: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
       now: () => Date.now(),
@@ -56,7 +60,7 @@ class Staubsauger {
     ctx.events.on('friendTimelineEvent', () => { this.#scheduler.trigger(); });
     let connection = this.#connectionKey();
     ctx.disposables.add(ctx.settings.onChange(() => {
-      this.#refresh();
+      this.#status.onChange();
       const next = this.#connectionKey();
       if (next === connection) return;
       connection = next;
@@ -107,6 +111,15 @@ class Staubsauger {
     }
   }
 
+  async #run(): Promise<void> {
+    this.#status.setSyncing(true);
+    try {
+      await this.#sync();
+    } finally {
+      if (!this.#ctx.signal.aborted) this.#status.setSyncing(false);
+    }
+  }
+
   async #sync(): Promise<void> {
     const values = this.#ctx.settings.values;
     if (!values.enabled || this.#refused) return;
@@ -145,12 +158,14 @@ class Staubsauger {
       send: (body) => postBatch({
         request: (url, init) => this.#ctx.http.fetch(url, init),
         sleep: (ms) => this.#sleep(ms),
+        signal: this.#ctx.signal,
         onRetry: (error, attempt) => { log.warn(`Attempt ${String(attempt)} failed (${error}); retrying.`); },
       }, endpoint, batchRequest(body, token)),
       saveMarks: (next) => this.#ctx.settings.set('marks', JSON.stringify(next)),
       warn: (message) => { log.warn(message); },
     }, observer, marks, this.#recentPresence);
     const report = await sync.run(this.#enabledSources());
+    if (report.stopped === true || this.#ctx.signal.aborted) return;
     if (report.error?.kind === 'auth') this.#refused = true;
     if (report.sent > 0 || report.rejected > 0) {
       log.info(`Sent ${String(report.sent)} events (${String(report.duplicates)} already known, ${String(report.rejected)} rejected).`);
@@ -167,15 +182,12 @@ class Staubsauger {
     });
   }
 
-  async #record(sent: number, error: string): Promise<void> {
-    const previous = parseStatus(this.#ctx.settings.get('status'));
-    const status: Status = { lastSyncAt: Date.now(), totalSent: previous.totalSent + sent, lastError: error };
-    await this.#ctx.settings.set('status', JSON.stringify(status));
+  #record(sent: number, error: string): Promise<void> {
+    return this.#status.record(sent, error);
   }
 
   #setNote(note: string): void {
-    this.#note = note;
-    this.#refresh();
+    this.#status.setNote(note);
   }
 
   #addStatusCard(): void {
@@ -186,20 +198,22 @@ class Staubsauger {
       render: (card) => {
         const body = card.ownerDocument.createElement('div');
         card.appendChild(body);
-        this.#refresh = () => {
-          const status = parseStatus(this.#ctx.settings.get('status'));
+        const refresh = (): void => {
+          if (this.#ctx.signal.aborted) return;
+          const status = this.#status.view();
           k.setChildren(body, [
-            k.row({ label: 'Last sync', value: status.lastSyncAt ? timeAgo(status.lastSyncAt) : 'never' }),
+            k.row({ label: 'Last sync', value: status.syncing ? 'Syncing…' : status.lastSyncAt ? timeAgo(status.lastSyncAt) : 'never' }),
             k.row({ label: 'Events sent', value: String(status.totalSent) }),
             status.lastError && k.row({ label: 'Last error', value: k.badge('err', 'error'), detail: status.lastError }),
-            this.#note && k.row({ label: 'Waiting', value: this.#note }),
+            status.note && k.row({ label: 'Waiting', value: status.note }),
             k.buttonRow(
-              k.button({ label: 'Sync now', icon: 'sync', onClick: () => { this.#syncNow(); } }),
+              k.button({ label: status.syncing ? 'Syncing…' : 'Sync now', icon: 'sync', disabled: status.syncing, onClick: () => { this.#syncNow(); } }),
               k.button({ label: 'Start over', icon: 'restart_alt', onClick: () => { void this.#startOver(); }, title: 'Forget the sync position and begin again from "Start from".' }),
             ),
           ]);
         };
-        this.#refresh();
+        this.#status.onChange = refresh;
+        refresh();
       },
     });
   }
@@ -207,6 +221,8 @@ class Staubsauger {
   #syncNow(): void {
     this.#refused = false;
     this.#askedLocalNetwork = false;
+    // feedback straight away; the run itself starts after the scheduler's short wait
+    if (!this.#status.syncing) this.#status.setSyncing(true);
     this.#scheduler.trigger();
   }
 

@@ -8,8 +8,16 @@
 
 import { EVENT_SCHEMA_VERSION, type IngestResult, MAX_BATCH_EVENTS, type ObserverInput, type SeenbookEvent } from './seenbook.js';
 
-/** Below the bridge's 1 MiB body limit, with room for the envelope. */
-export const MAX_BATCH_BYTES = 900 * 1024;
+/**
+ * Well below the bridge's 1 MiB body limit. The bridge gives a request 30 s, and `ctx.http.fetch`
+ * offers no way to ask for more (the bridge's 120 s maximum is not reachable from a plugin), so a
+ * batch must be small enough for seenbook to ingest within that: 900 KiB batches of a first
+ * "Everything" catch-up timed out, a quarter of that does not.
+ */
+export const MAX_BATCH_BYTES = 256 * 1024;
+
+/** Events per batch; seenbook takes up to {@link MAX_BATCH_EVENTS}, but fewer keep each request short. */
+export const MAX_SENT_EVENTS = 1000;
 
 export const TOKEN_HEADER = 'x-seenbook-token';
 
@@ -29,7 +37,7 @@ export interface Batch {
 export function batches(
   observer: ObserverInput,
   events: readonly SeenbookEvent[],
-  limits: { maxBytes: number; maxEvents: number } = { maxBytes: MAX_BATCH_BYTES, maxEvents: MAX_BATCH_EVENTS },
+  limits: { maxBytes: number; maxEvents: number } = { maxBytes: MAX_BATCH_BYTES, maxEvents: Math.min(MAX_SENT_EVENTS, MAX_BATCH_EVENTS) },
 ): { batches: Batch[]; oversized: SeenbookEvent[] } {
   const head = `{"v":${String(EVENT_SCHEMA_VERSION)},"observer":${JSON.stringify(observer)},"events":[`;
   const tail = ']}';
@@ -72,9 +80,13 @@ export function batchRequest(body: string, token: string): RequestInit {
   return { method: 'POST', headers: { 'content-type': 'application/json', [TOKEN_HEADER]: token.trim() }, body };
 }
 
-/** How one attempt ended. `retry` is worth another attempt; `auth` and `failed` are not. */
+/**
+ * How one attempt ended. `retry` is worth another attempt; `auth` and `failed` are not. `stopped`
+ * means the plugin was deactivated: not a failure, nothing to report.
+ */
 export type PostOutcome =
   | { readonly kind: 'ok'; readonly result: IngestResult }
+  | { readonly kind: 'stopped' }
   | { readonly kind: 'auth' | 'failed' | 'retry'; readonly error: string };
 
 /** Statuses worth retrying: the server is busy, restarting or briefly unreachable behind a proxy. */
@@ -111,24 +123,38 @@ export interface PostDeps {
   readonly request: (url: string, init: RequestInit) => Promise<Response>;
   readonly sleep: (ms: number) => Promise<void>;
   readonly onRetry?: (error: string, attempt: number) => void;
+  /** The plugin's lifetime; once aborted, no further attempt is made. */
+  readonly signal?: AbortSignal;
 }
 
-/** Posts one batch, retrying network errors and busy answers with backoff. */
+/**
+ * Posts one batch, retrying network errors, timeouts and busy answers with backoff. A timed-out
+ * request may still have been ingested; sending it again is harmless, because seenbook
+ * deduplicates by event id and counts the repeat as `duplicates`.
+ */
 export async function postBatch(deps: PostDeps, url: string, request: RequestInit): Promise<PostOutcome> {
+  const stopped = (): boolean => deps.signal?.aborted === true;
   for (let attempt = 0; ; attempt++) {
+    if (stopped()) return { kind: 'stopped' };
     let outcome: PostOutcome;
     try {
       outcome = await readOutcome(await deps.request(url, request));
     } catch (error) {
-      // A refused permission or a stopped plugin is not something a retry fixes.
-      if (error instanceof Error && (error.name === 'PermissionError' || error.name === 'AbortError')) {
-        return { kind: 'failed', error: error.message };
-      }
+      // A stopped plugin is not a failure; the host rejects with its abort reason, which need not
+      // be named AbortError ("Plugin deactivated.").
+      if (stopped() || (error instanceof Error && error.name === 'AbortError')) return { kind: 'stopped' };
+      // A refused permission is not something a retry fixes.
+      if (error instanceof Error && error.name === 'PermissionError') return { kind: 'failed', error: error.message };
       outcome = { kind: 'retry', error: `Could not reach the server: ${error instanceof Error ? error.message : String(error)}` };
     }
     const delay = RETRY_DELAYS_MS[attempt];
     if (outcome.kind !== 'retry' || delay === undefined) return outcome;
     deps.onRetry?.(outcome.error, attempt + 1);
-    await deps.sleep(delay);
+    try {
+      await deps.sleep(delay);
+    } catch (error) {
+      if (stopped() || (error instanceof Error && error.name === 'AbortError')) return { kind: 'stopped' };
+      throw error;
+    }
   }
 }

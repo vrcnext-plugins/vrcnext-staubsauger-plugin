@@ -165,3 +165,15 @@ describe('high-water marks', () => {
     expect(sync.marks.notifications).toEqual({ at: 0, key: '' });
   });
 });
+
+describe('deactivation', () => {
+  it('reports stopped, not an error, and sends nothing more', async () => {
+    let calls = 0;
+    const h = harness(DATA, () => { calls++; return { kind: 'stopped' }; });
+    const report = await new Sync(h.deps, observer, initialMarks('everything', 0), new Map()).run(ALL);
+    expect(report.stopped).toBe(true);
+    expect(report.error).toBeUndefined();
+    expect(calls).toBe(1);
+    expect(h.saved).toEqual([]);
+  });
+});
