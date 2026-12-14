@@ -46,6 +46,12 @@ export const settings = {
   sendInstancePlayers: { kind: 'boolean', label: 'Instance players', description: 'Who joined and left your instances, and meetings.', default: true },
   sendNotifications: { kind: 'boolean', label: 'Notifications', description: 'Who sent you a notification, and who you blocked.', default: true },
   sendProfiles: { kind: 'boolean', label: 'Profiles', description: 'The profiles VRCNext cached: bio, pronouns, badges, links, picture.', default: true },
+  answerLookups: {
+    kind: 'boolean',
+    label: 'Answer lookups',
+    description: "When you open someone's page, seenbook asks for their current VRChat profile; this checks for such requests every 30 seconds.",
+    default: true,
+  },
   marks: { kind: 'string', label: 'Sync position', default: '', hidden: true },
   status: { kind: 'string', label: 'Last result', default: '', hidden: true },
 } as const satisfies SettingsSchema;

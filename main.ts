@@ -6,17 +6,21 @@
  * database through `ctx.sql`, the same tables and mapping seenbook's importer uses, so live
  * events line up with an earlier import.
  *
- * Nothing polls. A sync runs at activation (catching up), a few seconds after a game-log join,
- * leave or world change, and after a friend-log event, coalesced into one run at a time.
+ * Syncing does not poll. A sync runs at activation (catching up), a few seconds after a game-log
+ * join, leave or world change, and after a friend-log event, coalesced into one run at a time.
+ * Only seenbook's lookup requests are polled for (`src/commands.ts`): the host cannot hold a
+ * stream open.
  */
 
-import { definePlugin, timeAgo, type PluginContext, type PluginId } from '@vrcnext/plugin-api';
+import { definePlugin, publicImageUrl, timeAgo, type PluginContext, type PluginId } from '@vrcnext/plugin-api';
 
+import { CommandPoller, Lookups, type PollOutcome, readCommands } from './src/commands.js';
 import { hostRequest } from './src/local-network.js';
-import { batchRequest, eventsEndpoint, postBatch } from './src/send.js';
+import { lookupEvent } from './src/lookup.js';
+import { apiEndpoint, batches, batchRequest, commandsRequest, eventsEndpoint, postBatch, type PostOutcome } from './src/send.js';
 import { CONNECTION_KEYS, settings } from './src/settings.js';
 import { Scheduler } from './src/scheduler.js';
-import type { ObserverInput } from './src/seenbook.js';
+import type { ObserverInput, SeenbookEvent } from './src/seenbook.js';
 import { parseMarks } from './src/state.js';
 import { StatusBoard } from './src/status.js';
 import { initialMarks, Sync, type SourceName } from './src/sync.js';
@@ -30,6 +34,12 @@ const MAX_WAIT_MS = 60_000;
 
 const TRIGGER_TYPES = ['gl_player_join', 'gl_player_left', 'gl_world_join'] as const;
 
+const TIMERS = {
+  set: (callback: () => void, ms: number): unknown => setTimeout(callback, ms),
+  clear: (handle: unknown): void => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
+  now: (): number => Date.now(),
+};
+
 class Staubsauger {
   readonly #ctx: Ctx;
   readonly #scheduler: Scheduler;
@@ -40,6 +50,8 @@ class Staubsauger {
   /** Joins and leaves sent lately, shared by every sync; see {@link Sync}. */
   readonly #recentPresence = new Map<string, number>();
   readonly #status: StatusBoard;
+  readonly #poller: CommandPoller;
+  readonly #lookups: Lookups;
 
   constructor(ctx: Ctx) {
     this.#ctx = ctx;
@@ -48,21 +60,35 @@ class Staubsauger {
       get: () => ctx.settings.get('status'),
       set: (text) => ctx.settings.set('status', text),
     });
-    this.#scheduler = new Scheduler(() => this.#run(), {
-      set: (callback, ms) => setTimeout(callback, ms),
-      clear: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
+    this.#scheduler = new Scheduler(() => this.#run(), TIMERS, { delayMs: DEBOUNCE_MS, maxWaitMs: MAX_WAIT_MS });
+    const log = ctx.logger.scoped('lookups');
+    this.#lookups = new Lookups({
+      lookup: (userId) => this.#lookUp(userId),
+      sleep: (ms) => this.#sleep(ms),
       now: () => Date.now(),
-    }, { delayMs: DEBOUNCE_MS, maxWaitMs: MAX_WAIT_MS });
+      warn: (message, error) => { log.warn(message, error); },
+    });
+    this.#poller = new CommandPoller({
+      poll: () => this.#pollCommands(),
+      handle: (commands) => { this.#lookups.add(commands); },
+      warn: (message) => { log.warn(message); },
+    }, TIMERS);
   }
 
   start(): void {
     const ctx = this.#ctx;
-    ctx.disposables.add(() => { this.#scheduler.stop(); });
+    ctx.disposables.add(() => { this.#scheduler.stop(); this.#poller.stop(); });
     for (const type of TRIGGER_TYPES) ctx.gameLog.onType(type, () => { this.#scheduler.trigger(); });
     ctx.events.on('friendTimelineEvent', () => { this.#scheduler.trigger(); });
     let connection = this.#connectionKey();
+    let lookups = this.#lookupKey();
     ctx.disposables.add(ctx.settings.onChange(() => {
       this.#status.onChange();
+      const nextLookups = this.#lookupKey();
+      if (nextLookups !== lookups) {
+        lookups = nextLookups;
+        this.#restartPoller();
+      }
       const next = this.#connectionKey();
       if (next === connection) return;
       connection = next;
@@ -71,6 +97,64 @@ class Staubsauger {
     }));
     this.#addStatusCard();
     this.#scheduler.trigger();
+    this.#restartPoller();
+  }
+
+  /** The settings the lookup poller depends on. */
+  #lookupKey(): string {
+    const { enabled, serverUrl, token, answerLookups } = this.#ctx.settings.values;
+    return JSON.stringify([enabled, serverUrl, token, answerLookups]);
+  }
+
+  #restartPoller(): void {
+    const { enabled, serverUrl, token, answerLookups } = this.#ctx.settings.values;
+    this.#poller.stop();
+    if (enabled && answerLookups && serverUrl.trim() && token.trim()) this.#poller.start();
+  }
+
+  async #pollCommands(): Promise<PollOutcome> {
+    const { serverUrl, token } = this.#ctx.settings.values;
+    // reuse: asking the user's own server what it wants looked up is the point of this request
+    return readCommands(await this.#request(apiEndpoint(serverUrl, 'commands'), commandsRequest(token)));
+  }
+
+  /** Fetches one account's profile through VRCNext and sends it as an ordinary event. */
+  async #lookUp(userId: string): Promise<void> {
+    const log = this.#ctx.logger.scoped('lookups');
+    const observer = await this.#observer();
+    if (observer === undefined) {
+      log.info(`Skipped looking up ${userId}: VRCNext is not signed in to VRChat.`);
+      return;
+    }
+    const signal = this.#ctx.signal;
+    const user = await this.#ctx.vrchat.user(userId, { cached: false, signal });
+    if (user === undefined) {
+      log.warn(`VRCNext found no profile for ${userId}.`);
+      return;
+    }
+    const picture = publicImageUrl(user.imageUrl) || await this.#ctx.vrchat.originalImageUrl({ kind: 'user', id: userId }, { signal });
+    const outcome = await this.#send(observer, lookupEvent(user, picture, Date.now()));
+    if (outcome.kind === 'ok') log.info(`Looked up ${userId} for seenbook.`);
+    else if (outcome.kind !== 'stopped') log.warn(`Sending the lookup of ${userId} failed: ${outcome.error}`);
+  }
+
+  /** Sends one event the way a sync sends its batches. */
+  #send(observer: ObserverInput, event: SeenbookEvent): Promise<PostOutcome> {
+    const { serverUrl, token } = this.#ctx.settings.values;
+    const [batch] = batches(observer, [event]).batches;
+    if (batch === undefined) return Promise.resolve({ kind: 'failed', error: 'The profile is too large for one request.' });
+    return this.#post(eventsEndpoint(serverUrl), batch.body, token);
+  }
+
+  #post(endpoint: string, body: string, token: string): Promise<PostOutcome> {
+    const log = this.#ctx.logger.scoped('sync');
+    // reuse: sending to the user's own server is the whole purpose of this plugin
+    return postBatch({
+      request: this.#request,
+      sleep: (ms) => this.#sleep(ms),
+      signal: this.#ctx.signal,
+      onRetry: (error, attempt) => { log.warn(`Attempt ${String(attempt)} failed (${error}); retrying.`); },
+    }, endpoint, batchRequest(body, token));
   }
 
   #connectionKey(): string {
@@ -139,13 +223,7 @@ class Staubsauger {
     const log = this.#ctx.logger.scoped('sync');
     const sync = new Sync({
       rows: (sql, params) => this.#ctx.sql.rows('vrcnext', sql, params),
-      // reuse: sending to the user's own server is the whole purpose of this plugin
-      send: (body) => postBatch({
-        request: this.#request,
-        sleep: (ms) => this.#sleep(ms),
-        signal: this.#ctx.signal,
-        onRetry: (error, attempt) => { log.warn(`Attempt ${String(attempt)} failed (${error}); retrying.`); },
-      }, endpoint, batchRequest(body, token)),
+      send: (body) => this.#post(endpoint, body, token),
       saveMarks: (next) => this.#ctx.settings.set('marks', JSON.stringify(next)),
       warn: (message) => { log.warn(message); },
     }, observer, marks, this.#recentPresence);
@@ -206,6 +284,7 @@ class Staubsauger {
   #syncNow(): void {
     this.#refused = false;
     this.#request = this.#localNetworkRequest();
+    this.#restartPoller();
     // feedback straight away; the run itself starts after the scheduler's short wait
     if (!this.#status.syncing) this.#status.setSyncing(true);
     this.#scheduler.trigger();

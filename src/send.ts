@@ -68,11 +68,18 @@ export function batches(
   return { batches: out, oversized };
 }
 
-/** `…/api/v1/events` under the configured server URL, which may carry a path prefix. */
-export function eventsEndpoint(serverUrl: string): string {
+/** `…/api/v1/<name>` under the configured server URL, which may carry a path prefix. */
+export function apiEndpoint(serverUrl: string, name: 'events' | 'commands'): string {
   const url = new URL(serverUrl.trim());
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('The server URL must start with http:// or https://.');
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/v1/events`;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/v1/${name}`;
+}
+
+export const eventsEndpoint = (serverUrl: string): string => apiEndpoint(serverUrl, 'events');
+
+/** The request for the waiting commands, with the same token header as a batch. */
+export function commandsRequest(token: string): RequestInit {
+  return { method: 'GET', headers: { [TOKEN_HEADER]: token.trim() } };
 }
 
 /** The request for one batch. The token is a header of seenbook's own, never `Authorization`. */
