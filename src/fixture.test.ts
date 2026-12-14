@@ -39,7 +39,7 @@ INSERT INTO event_players VALUES
     ('e0', '${SELF}', 'Me', '', '', '');
 INSERT INTO user_tracking VALUES
     ('usr_a', 'Alice', 'http://localhost:1/imgcache/Users/usr_a.png', '2024-01-03T00:00:00Z', '2024-01-03T00:00:00Z', 'new', 'she/her', 'busy', 'working',
-     1, '2020-05-06', '[{"badgeName":"Supporter"}]', '["https://example.com"]'),
+     1, '2020-05-06', '[{"badgeId":"bdg_1","badgeName":"Supporter","badgeDescription":"Supported VRChat"},{"badgeName":"Mobile Hero"},{"nothing":1}]', '["https://example.com"]'),
     ('usr_z', 'Nobody', '', '', '', '', '', '', '', 0, '', '[]', '[]');
 INSERT INTO image_versions VALUES ('Users/usr_a', 'https://api.vrchat.cloud/api/1/image/file_7a6ccc1c-a09e-4a19-b359-c2daaf1d331a/3/800');
 `;

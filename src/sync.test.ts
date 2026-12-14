@@ -76,7 +76,7 @@ describe('mapping, as the importer maps the same rows', () => {
       sighting: false,
       account: {
         bio: 'new', pronouns: 'she/her', status: 'busy', activity: 'working', createdAt: '2020-05-06T00:00:00Z', relationship: 'friend',
-        badges: ['Supporter'], connections: [{ type: 'website', name: 'https://example.com' }],
+        badges: [{ id: 'bdg_1', label: 'Supporter', detail: 'Supported VRChat' }, { label: 'Mobile Hero' }], connections: [{ type: 'website', name: 'https://example.com' }],
         avatar: { key: 'file_7a6ccc1c-a09e-4a19-b359-c2daaf1d331a/3', url: 'https://api.vrchat.cloud/api/1/image/file_7a6ccc1c-a09e-4a19-b359-c2daaf1d331a/3/256' },
       },
     });

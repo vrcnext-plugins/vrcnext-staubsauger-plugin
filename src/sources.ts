@@ -9,7 +9,7 @@
 
 import type { SqlRow, SqlValue } from '@vrcnext/plugin-api';
 
-import type { SeenbookEvent } from './seenbook.js';
+import type { ProfileBadge, SeenbookEvent } from './seenbook.js';
 import { clip, type Emitter, placeContext, type Row, sqlMillis, vrchatAvatar } from './vrchat.js';
 
 /** A position in one source: everything at or before it has been sent. */
@@ -142,8 +142,20 @@ const jsonList = (value: string | null): unknown[] => {
 const times = (value: string | null): number[] =>
   jsonList(value).filter((t): t is string => typeof t === 'string').map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t));
 
-const badgeNames = (value: string | null): string[] => jsonList(value).flatMap((b) =>
-  typeof b === 'object' && b !== null && 'badgeName' in b && typeof b.badgeName === 'string' ? [clip(b.badgeName)] : []);
+const field = (value: object, key: string): string | undefined => {
+  const found: unknown = (value as Record<string, unknown>)[key];
+  return typeof found === 'string' && found.trim() ? found.trim() : undefined;
+};
+
+/** VRChat badges as VRCNext caches them ({ badgeId, badgeName, badgeDescription }), in seenbook's badge shape. */
+const badgeList = (value: string | null): ProfileBadge[] => jsonList(value).flatMap((b) => {
+  if (typeof b !== 'object' || b === null) return [];
+  const label = field(b, 'badgeName');
+  if (!label) return [];
+  const id = field(b, 'badgeId');
+  const detail = field(b, 'badgeDescription');
+  return [{ label: clip(label), ...(id && { id: clip(id) }), ...(detail && detail !== label && { detail: clip(detail, 2000) }) }];
+});
 const links = (value: string | null): { type: string; name: string }[] =>
   jsonList(value).filter((l): l is string => typeof l === 'string').map((url) => ({ type: 'website', name: clip(url) }));
 
@@ -165,7 +177,7 @@ export function snapshot(sql: SqlRow, self: string): SeenbookEvent | null {
     ...(status ? { status: clip(status) } : {}),
     activity: statusDesc ? clip(statusDesc, 8000) : null,
     ...(/^\d{4}-\d{2}-\d{2}$/.test(joined) ? { createdAt: `${joined}T00:00:00Z` } : {}),
-    badges: badgeNames(text(sql, 'badges')),
+    badges: badgeList(text(sql, 'badges')),
     connections: links(text(sql, 'links')),
   } : {};
   const name = text(sql, 'name');

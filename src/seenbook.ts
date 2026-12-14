@@ -39,9 +39,16 @@ export interface AccountInput {
   readonly status?: string;
   readonly activity?: string | null;
   readonly createdAt?: string;
-  readonly badges?: readonly string[];
+  readonly badges?: readonly ProfileBadge[];
   readonly connections?: readonly { readonly type: string; readonly name: string }[];
   readonly relationship?: Relationship;
+}
+
+/** A profile badge: the label people see, the platform's id, and a longer description if there is one. */
+export interface ProfileBadge {
+  readonly id?: string;
+  readonly label: string;
+  readonly detail?: string;
 }
 
 interface EventBase {
